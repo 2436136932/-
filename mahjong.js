@@ -40,55 +40,67 @@
   function countOf(tiles, t) { let n = 0; for (const x of tiles) if (x === t) n++; return n; }
 
   /* ---------- 胡牌判定（含赖子百搭，回溯拆解） ---------- */
-  /** 用 c[] 真牌 + lz 张赖子 拆出 need 副（顺/刻），全部用完才算成功 */
+  /** 用 c[] 真牌 + lz 张赖子 拆出 need 副（顺/刻），全部用完才算成功。
+   *  每次只处理「当前最小的真牌 i」，否则回溯会产生大量等价重复分支。
+   *  关键：赖子不只可以补刻子或顺子的中间/末尾，也可以补顺子的开头。
+   *  例：8筒9筒 + 中 可以组成 7筒(中)8筒9筒；原实现只从 8筒 往后找，会漏胡。 */
   function decompose(c, lz, need) {
-    if (need === 0) {
-      for (let i = 0; i < 27; i++) if (c[i] > 0) return false;
-      return true;                       // 赖子已用完（手牌张数守恒保证）
-    }
+    if (!Number.isInteger(need) || need < 0 || lz < 0) return false;
+    if (need === 0) return lz === 0 && c.every(n => n === 0);
     let i = 0;
     while (i < 27 && c[i] === 0) i++;
-    if (i >= 27) return lz >= need * 3;  // 只剩赖子：3 张凑一刻
+    if (i >= 27) return lz === need * 3;  // 只剩赖子：每 3 张凑一刻
 
-    // 1) 以 i 做刻子（可用 0~2 张赖子补）
-    for (let use = 0; use <= 2 && use <= lz; use++) {
-      const real = 3 - use;
-      if (c[i] >= real) {
-        c[i] -= real;
-        const ok = decompose(c, lz - use, need - 1);
-        c[i] += real;
-        if (ok) return true;
-      }
+    // 1) 含 i 的刻子。真牌用 1~3 张，不足的用赖子补；纯赖子刻子留到没有真牌时处理。
+    for (let real = Math.min(3, c[i]); real >= 1; real--) {
+      const use = 3 - real;
+      if (use > lz) continue;
+      c[i] -= real;
+      const ok = decompose(c, lz - use, need - 1);
+      c[i] += real;
+      if (ok) return true;
     }
-    // 2) 以 i 做顺子起点（i, i+1, i+2 同花色）
-    const rank = i % 9;
-    if (rank <= 6) {
-      const has1 = c[i + 1] > 0, has2 = c[i + 2] > 0;
-      const needLz = (has1 ? 0 : 1) + (has2 ? 0 : 1);
-      if (needLz <= lz) {
-        c[i]--; if (has1) c[i + 1]--; if (has2) c[i + 2]--;
-        const ok = decompose(c, lz - needLz, need - 1);
-        c[i]++; if (has1) c[i + 1]++; if (has2) c[i + 2]++;
-        if (ok) return true;
+
+    // 2) 含 i 的顺子。i 是最小剩余真牌，所以它可以在顺子的第 1/2/3 个位置：
+    //    起点 s ∈ [i-2, i] 且整条顺子不跨花色。比 i 小的位置只能用赖子；
+    //    比 i 大的位置有真牌就用真牌（少耗赖子），没有才用赖子补。
+    const suitStart = i - (i % 9);
+    const suitEnd = suitStart + 8;
+    const from = Math.max(suitStart, i - 2);
+    const to = Math.min(i, suitEnd - 2);
+    for (let s = from; s <= to; s++) {
+      const take = [];
+      let needLz = 0;
+      for (let j = s; j <= s + 2; j++) {
+        if (j >= i && c[j] > 0) take.push(j);
+        else needLz++;
       }
+      if (needLz > lz) continue;
+      take.forEach(j => c[j]--);
+      const ok = decompose(c, lz - needLz, need - 1);
+      take.forEach(j => c[j]++);
+      if (ok) return true;
     }
     return false;
   }
 
   /** 暗牌 tiles（含刚摸的那张）+ 已有 meldCount 副 → 是否成胡 */
-  /** 七对判定：无副露 14 张，能分成 7 对（赖子可补，4 张同牌算两对） */
-  function isSevenPairs(c, lz) {
-    let pairs = 0, lz2 = lz;
+  /** 七对拆解：赖子可补单张成对，剩余赖子每两张也成一对；4 张同牌算两对 */
+  function sevenPairsInfo(c, lz) {
+    let pairs = 0, quads = 0;
     for (let k = 0; k < 27; k++) {
-      if (c[k] >= 4) { pairs += 2; c[k] -= 4; }
+      if (c[k] >= 4) { pairs += 2; quads++; c[k] -= 4; }
       if (c[k] >= 2) { pairs += 1; c[k] -= 2; }
-      if (c[k] === 1 && lz2 >= 1) { pairs += 1; lz2 -= 1; }
+      if (c[k] === 1 && lz >= 1) { pairs += 1; lz -= 1; }
     }
-    if (lz2 >= 2) pairs += 1;
-    return pairs >= 7;
+    pairs += Math.floor(lz / 2);
+    return { pairs, quads };
   }
+  function isSevenPairs(c, lz) { return sevenPairsInfo(c, lz).pairs >= 7; }
 
   function canWinTiles(tiles, meldCount) {
+    if (!Array.isArray(tiles) || !Number.isInteger(meldCount) || meldCount < 0 || meldCount > 4) return false;
+    if (tiles.some(t => !Number.isInteger(t) || t < 0 || t > LAIZI)) return false;
     const need = 4 - meldCount;
     if (tiles.length !== need * 3 + 2) return false;
     const { c, lz } = countTiles(tiles);
@@ -306,7 +318,7 @@
         const g4 = findQuad(p);
         if (g4 >= 0) ctx.setStatus(g4 === LAIZI ? '手牌里有 4 张红中！可以暗杠' : `手牌有 4 张${tileLabel(g4)}！可以暗杠`);
         else {
-          const t = listTenpai(players[0]);
+          const t = listTenpai(players[0], visibleCountsFor(0));
           ctx.setStatus(t.length
             ? `你听牌！可胡 ${t.map(x => tileLabel(x.t)).join(' ')} 共 ${t.reduce((n, x) => n + x.n, 0)} 张`
             : '轮到你了，点一张打出去');
@@ -595,19 +607,25 @@
     /** 记牌器：27 种真牌各剩几张（总 4×4=108 - 已现 - 手牌 - 副露 - 墙外未知=0 简化版）
      *  公式：剩余 = 4 - 场上可见张数（牌河+副露+各家手牌已知部分不可见→只算 已打出+已副露+自己手牌+自己副露） */
     let counterOn = true;
+    /** 某个座位已知的实体牌：四家牌河 + 四家副露 + 该座位自己的手牌 */
+    function visibleCountsFor(seat) {
+      const seen = new Array(28).fill(0);
+      for (let s2 = 0; s2 < 4; s2++) {
+        const p = players[s2];
+        for (const t of p.discards) seen[t]++;
+        for (const m of p.melds) for (const mt of meldTilesOf(m)) seen[mt]++;
+      }
+      for (const t of players[seat].concealed) seen[t]++;
+      return seen;
+    }
     function renderCounter() {
       const el = els.counter;
       if (!el) return;
       el.hidden = !counterOn;
       if (!counterOn) return;
       // 统计场上"明牌"：各牌河的牌 + 各家副露
-      const seen = new Array(28).fill(0);
-      for (let s2 = 0; s2 < 4; s2++) {
-        for (const t of players[s2].discards) seen[t]++;
-        for (const m of players[s2].melds) for (const mt of meldTilesOf(m)) seen[mt]++;
-      }
       // 自己的手牌也算"可见"（自己知道）
-      for (const t of players[0].concealed) seen[t]++;
+      const seen = visibleCountsFor(0);
       let html = '';
       for (let suit = 0; suit < 3; suit++) {
         const suitName = ['万', '条', '筒'][suit];
@@ -877,14 +895,9 @@
       // 七对 / 龙七对：无副露且暗牌 14 张分成 7 对（赖子可补），含 4 张同牌=龙七对
       if (!p.melds.length && p.concealed.length === 14) {
         const { c: c7, lz: lz7 } = countTiles(p.concealed);
-        let pairs = 0, lz7b = lz7, quads = 0;
-        for (let k = 0; k < 27; k++) {
-          if (c7[k] >= 4) { quads++; pairs += 2; c7[k] -= 4; }
-          if (c7[k] >= 2) { pairs++; c7[k] -= 2; }
-          if (c7[k] === 1 && lz7b >= 1) { pairs++; lz7b--; }
-        }
-        if (lz7b >= 2) pairs++;
-        if (pairs >= 7) {
+        const seven = sevenPairsInfo(c7, lz7);
+        if (seven.pairs >= 7) {
+          const quads = seven.quads;
           if (quads >= 1) { names.push('龙七对'); fan += 8; }
           else { names.push('七对'); fan += 4; }
         }
@@ -1084,7 +1097,7 @@
           toast: els.toast ? !els.toast.hidden : false,
           huView: els.huview ? !els.huview.hidden : false,
           fresh: !!document.querySelector('.mj-tile.fresh'),
-          tenpai: listTenpai(players[0]).length,
+          tenpai: listTenpai(players[0], visibleCountsFor(0)).length,
           canAnGang: findQuad(players[0]) >= 0,
           canBuGang: players[0].melds.some(m => m.type === 'peng' && !m.bugang
             && players[0].concealed.indexOf(m.tile) >= 0),
@@ -1162,38 +1175,52 @@
 
   // 测试钩子：供 Node 单测与冒烟脚本校验胡牌判定
   window.__mjCanWin = canWinTiles;
-    /** 听牌检测：遍历 27 种真牌 + 赖子，替换/加进手牌能胡的和数量 */
-  function listTenpai(p) {
-    const need = 4 - p.melds.length;
-    const results = {};
-    const base = p.concealed.slice();
-    // 摸牌后阶段：已有 14 张 base，试打一张再看
-    const tryHand = (hand, add) => {
-      const h = hand.slice();
-      if (add != null) h.push(add);    // add 可能是 0（1万），不能用 if(add)
-      if (h.length !== need * 3 + 2) return;
-      if (canWinTiles(h, p.melds.length)) {
-        const t = add == null ? -1 : add;
-        if (!results[t]) results[t] = 0;
-        results[t] += 1;
-      }
-    };
-    if (base.length === need * 3 + 2) {
-      // 一轮之初 13+摸1=14：试打任意一张，若还能胡 -> 听
-      for (const t of base) {
-        const rest = base.filter(x => x !== t);
-        if (rest.length !== need * 3 + 1) continue;
-        for (let a = 0; a < 27; a++) tryHand(rest, a);
-        tryHand(rest, LAIZI);
-      }
+  /** 某种牌在牌墙 + 对手暗牌中还可能剩几张。
+   *  seen 是已知可见张数（四家牌河/副露 + 自己手牌）；未传入时只扣自己的牌。 */
+  function remainingCopies(t, p, seen) {
+    let used = 0;
+    if (seen) {
+      used = seen[t] || 0;
     } else {
-      for (let a = 0; a < 27; a++) tryHand(base, a);
-      tryHand(base, LAIZI);
+      used = countOf(p.concealed, t);
+      for (const m of (p.melds || [])) for (const mt of meldTilesOf(m)) if (mt === t) used++;
     }
-    return Object.keys(results).map(k => ({
-      t: Number(k),
-      n: results[k],
-    })).filter(x => x.t >= 0);
+    return Math.max(0, 4 - used);
+  }
+
+  /** 听牌检测：
+   *  - 13 张（need*3+1）：枚举所有合法进张，能胡的记为听牌；
+   *  - 14 张（need*3+2）：枚举「打掉一张后能胡哪些进张」，只用于展示可胡范围；
+   *  n 是该牌扣除已知可见张数后的剩余实体张数，不再把不同打牌的路线重复累加。 */
+  function listTenpai(p, seen) {
+    const meldCount = (p.melds || []).length;
+    const need = 4 - meldCount;
+    if (!Number.isInteger(need) || need < 0) return [];
+    const base = p.concealed.slice();
+    const wins = new Set();
+    const candidates = [];
+    for (let a = 0; a < 27; a++) candidates.push(a);
+    candidates.push(LAIZI);
+    const tryAdd = (rest, add) => {
+      if (canWinTiles(rest.concat(add), meldCount)) wins.add(add);
+    };
+    if (base.length === need * 3 + 1) {
+      for (const add of candidates) tryAdd(base, add);
+    } else if (base.length === need * 3 + 2) {
+      // 同种牌打哪一张结果都一样，按牌值去重；但必须只移除一张（原 filter 会把对子全删掉）。
+      const triedDiscard = new Set();
+      for (let i = 0; i < base.length; i++) {
+        if (triedDiscard.has(base[i])) continue;
+        triedDiscard.add(base[i]);
+        const rest = base.slice();
+        rest.splice(i, 1);
+        for (const add of candidates) tryAdd(rest, add);
+      }
+    }
+    return candidates.filter(t => wins.has(t)).map(t => ({
+      t,
+      n: remainingCopies(t, p, seen),
+    }));
   }
 
 (function () {
